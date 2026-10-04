@@ -82,7 +82,7 @@ CashFlowAI/
 │   ├── real_cashflow_amzn.csv        # Amazon.com Inc. quarterly cash flow (2017–2026)
 │   ├── real_cashflow_googl.csv       # Alphabet Inc. quarterly cash flow (2017–2025)
 │   ├── real_cashflow_tsla.csv        # Tesla Inc. quarterly cash flow (2018–2026)
-│   └── sample_cashflow_data.csv      # Default sample SME dataset with 30 periods
+│   └── sample_cashflow_data.csv      # Sample SME reference dataset (60 periods)
 ├── src/
 │   ├── __init__.py
 │   ├── data_import.py                # SEC EDGAR XBRL & Kaggle transactional ETL pipelines

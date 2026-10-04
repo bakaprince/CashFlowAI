@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import shap
 import streamlit as st
 from sklearn.linear_model import LinearRegression
@@ -68,48 +69,62 @@ def prepare_model_data(df: pd.DataFrame):
 st.title("💰 AI-Powered Cash Flow Forecasting & Decision Support System")
 
 # ==========================================
-# Sidebar: Raw Dataset Ingestion
+# Sidebar: Dataset Ingestion (Upload Only)
 # ==========================================
 with st.sidebar:
-    st.header("📂 Upload Raw Dataset")
+    st.header("📁 Dataset Ingestion")
     uploaded_file = st.file_uploader(
-        "Upload Raw CSV or Excel file",
+        "Upload CSV / Excel",
         type=["csv", "xlsx", "xls"],
-        help="Upload your unprocessed financial records, accounting export, or operational transactions."
+        accept_multiple_files=False,
+        help="Upload your unprocessed financial records, accounting export, or operational transactions (CSV, XLSX, XLS).",
     )
+    if uploaded_file is not None:
+        st.success(f"✅ **Uploaded:**\n`{uploaded_file.name}`")
+    else:
+        st.info("📤 No dataset uploaded yet.")
+
     curr_sym = st.selectbox("Currency Unit", ["$", "₹", "€", "£"], index=0)
 
 if uploaded_file is None:
-    st.info("📂 **Upload a raw CSV or Excel dataset to begin.**")
+    st.info("📤 **Upload a CSV or Excel dataset to begin.**")
     st.markdown("""
     Please upload your raw operational or cash flow dataset using the sidebar to start the analysis.
 
     ### 🔄 Processing Flow:
-    1. **Upload Raw Dataset**: Provide an unprocessed `.csv` or `.xlsx` file.
+    1. **Upload Dataset**: Provide an unprocessed `.csv`, `.xlsx`, or `.xls` file.
     2. **Raw Inspection (Step 1)**: Review the original, unmodified dataset as ingested.
     3. **Automated Preprocessing**: CashFlowAI automatically normalizes column aliases, strips currency symbols and commas, imputes missing values, and derives cash flow targets.
     4. **Cleaned Inspection (Step 2)**: Visually verify the transformed dataset before model ingestion.
     5. **AI Forecasting & Analytics**: Explore ML forecasts, SHAP feature importance, what-if simulations, Monte Carlo risk distributions, and automated strategic recommendations.
     """)
     st.stop()
-    import sys
-    sys.exit(0)
 
 # ==========================================
-# Step 1: Read Raw Dataset
+# Step 1: Read Uploaded Dataset
 # ==========================================
 try:
-    if uploaded_file.name.lower().endswith(".csv"):
+    file_ext = uploaded_file.name.lower().split(".")[-1]
+    if file_ext == "csv":
         raw_df = pd.read_csv(uploaded_file)
-    else:
+        file_type = "CSV"
+    elif file_ext in ["xlsx", "xls"]:
         raw_df = pd.read_excel(uploaded_file)
+        file_type = file_ext.upper()
+    else:
+        st.error("❌ Unsupported file format. Please upload a valid CSV or Excel dataset (.csv, .xlsx, .xls).")
+        st.stop()
+    active_filename = uploaded_file.name
 except Exception as read_err:
-    st.error(f"❌ Failed to read uploaded file: {read_err}")
+    st.error(f"❌ Unable to read this file. Please upload a valid CSV or Excel dataset. (Details: {read_err})")
     st.stop()
 
 if raw_df is None or raw_df.empty:
     st.error("❌ The uploaded dataset is empty. Please upload a file with financial records.")
     st.stop()
+
+with st.sidebar:
+    st.caption(f"✅ **Dataset loaded successfully.**\n\n📊 {len(raw_df)} records · {len(raw_df.columns)} columns")
 
 # ==========================================
 # Step 2: Run Existing Preprocessing Pipeline
@@ -160,6 +175,16 @@ dynamic_step = max(1000, int(10 ** max(2, int(np.log10(max(1.0, float(slider_max
 
 with st.sidebar:
     st.markdown("---")
+    st.header("🔮 Forecast Settings")
+    forecast_horizon = st.slider(
+        "Forecast Horizon (Periods)",
+        min_value=1,
+        max_value=24,
+        value=12,
+        step=1,
+        help="Number of future periods to forecast beyond the dataset timeline.",
+    )
+    st.markdown("---")
     st.header("⚙️ Risk Parameters")
     risk_threshold = st.slider(
         f"Safe cash threshold ({curr_sym})",
@@ -183,7 +208,7 @@ difference = 0.0
 # Main Dashboard KPI Header
 # ==========================================
 with st.container():
-    st.caption(f"📁 **Active Upload:** `{uploaded_file.name}` ({len(raw_df)} raw records ➔ {len(cleaned_df)} model-ready observations)")
+    st.caption(f"📁 **Active Dataset:** `{active_filename}` ({len(raw_df)} records ➔ {len(cleaned_df)} model-ready observations)")
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Latest Cash Flow", format_currency(float(latest_row["Cash Flow"]), curr_sym))
     col2.metric("Predicted Cash Flow", format_currency(base_prediction, curr_sym))
@@ -202,13 +227,13 @@ with tabs[0]:
     # Step 1: Raw / Unprocessed Data
     # ----------------------------------------------------
     st.markdown("### 📦 Step 1: Raw / Unprocessed Data")
-    st.markdown("This is the dataset exactly as uploaded by the user, before CashFlowAI performs any cleaning or transformation.")
+    st.markdown("This is the dataset exactly as ingested by CashFlowAI, before performing any cleaning or transformation.")
 
     col_r1, col_r2, col_r3, col_r4 = st.columns(4)
     col_r1.metric("Raw Rows", len(raw_df))
     col_r2.metric("Raw Columns", len(raw_df.columns))
     col_r3.metric("Raw Missing Cells", int(raw_df.isna().sum().sum()))
-    col_r4.metric("File Type", uploaded_file.name.split(".")[-1].upper())
+    col_r4.metric("File Type", file_type)
 
     with st.expander("🔍 Inspect Raw Column Headers", expanded=False):
         st.write(list(raw_df.columns))
@@ -291,28 +316,176 @@ with tabs[0]:
 # Tab 1: Forecast
 # ==========================================
 with tabs[1]:
-    st.subheader("Historical Cash Flow vs Model Forecast")
-    history = cleaned_df.copy()
-    history["Predicted Cash Flow"] = np.nan
-    history.loc[history.index[-len(y_test):], "Predicted Cash Flow"] = y_pred
+    # ----------------------------------------------------
+    # Step 1: Future Date Generation & Predictor Extrapolation
+    # ----------------------------------------------------
+    has_dates = "Date" in cleaned_df.columns
+    if has_dates:
+        dt_series = pd.to_datetime(cleaned_df["Date"])
+        last_dt = dt_series.iloc[-1]
+        hist_date_strings = dt_series.dt.strftime("%Y-%m-%d").tolist()
 
-    fig = px.line(
-        history,
-        x="Date" if "Date" in history.columns else history.index,
-        y=["Cash Flow", "Predicted Cash Flow"],
-        title="Cash Flow Forecast Comparison",
-        markers=True,
+        # Incur dataset periodicity
+        if len(dt_series) > 1:
+            diff_days = (dt_series.iloc[-1] - dt_series.iloc[-2]).days
+            if 25 <= diff_days <= 35:
+                future_dts = pd.date_range(start=last_dt + pd.DateOffset(months=1), periods=forecast_horizon, freq="MS")
+            elif 80 <= diff_days <= 100:
+                future_dts = pd.date_range(start=last_dt + pd.DateOffset(months=3), periods=forecast_horizon, freq="QS")
+            elif diff_days <= 3:
+                future_dts = pd.date_range(start=last_dt + pd.Timedelta(days=1), periods=forecast_horizon, freq="D")
+            else:
+                median_delta = (dt_series.diff().dropna()).median()
+                future_dts = [last_dt + (i + 1) * median_delta for i in range(forecast_horizon)]
+        else:
+            future_dts = pd.date_range(start=last_dt + pd.DateOffset(months=1), periods=forecast_horizon, freq="MS")
+
+        future_date_strings = [d.strftime("%Y-%m-%d") for d in future_dts]
+        last_date_label = last_dt.strftime("%Y-%m-%d")
+    else:
+        hist_date_strings = [f"Period {i+1}" for i in range(len(cleaned_df))]
+        future_date_strings = [f"Period +{i+1}" for i in range(forecast_horizon)]
+        last_date_label = hist_date_strings[-1]
+
+    # Predictor feature projection: estimate future operational features via historical linear trends
+    n_hist = len(cleaned_df)
+    t_hist = np.arange(n_hist)
+    future_features = {}
+    for col in feature_cols:
+        col_vals = cleaned_df[col].values
+        slope, intercept = np.polyfit(t_hist, col_vals, deg=1)
+        future_t = n_hist + np.arange(forecast_horizon)
+        proj_vals = slope * future_t + intercept
+        # Keep non-negative operational features bounded at zero
+        future_features[col] = np.maximum(0.0, proj_vals)
+
+    X_future = pd.DataFrame(future_features, columns=feature_cols)
+    future_predictions = model.predict(X_future)
+    last_actual_cf = float(cleaned_df["Cash Flow"].iloc[-1])
+
+    # ----------------------------------------------------
+    # Step 2: Forecast Summary KPIs
+    # ----------------------------------------------------
+    st.subheader("Future Cash Flow Forecast")
+    fc_col1, fc_col2, fc_col3, fc_col4 = st.columns(4)
+    fc_col1.metric("Latest Historical Cash Flow", format_currency(last_actual_cf, curr_sym))
+    fc_col2.metric("Predicted Next Period", format_currency(float(future_predictions[0]), curr_sym))
+    fc_col3.metric("Forecast Horizon", f"{forecast_horizon} Periods")
+    fc_col4.metric("Average Forecast Cash Flow", format_currency(float(np.mean(future_predictions)), curr_sym))
+
+    # ----------------------------------------------------
+    # Step 3: Primary Forecast Graph
+    # ----------------------------------------------------
+    plot_future_dates = [last_date_label] + future_date_strings
+    plot_future_values = [last_actual_cf] + list(future_predictions)
+
+    fig_forecast = go.Figure()
+    # Solid line: Historical Actual Cash Flow
+    fig_forecast.add_trace(go.Scatter(
+        x=hist_date_strings,
+        y=cleaned_df["Cash Flow"],
+        mode="lines+markers",
+        name="Historical Actual Cash Flow",
+        line=dict(color="#2563eb", width=2.5),
+        marker=dict(size=5),
+    ))
+    # Dashed line: Future Predicted Cash Flow
+    fig_forecast.add_trace(go.Scatter(
+        x=plot_future_dates,
+        y=plot_future_values,
+        mode="lines+markers",
+        name="Future Predicted Cash Flow",
+        line=dict(color="#10b981", width=2.5, dash="dash"),
+        marker=dict(size=6, symbol="circle-open"),
+    ))
+    # Vertical marker line for Forecast Start
+    fig_forecast.add_vline(
+        x=future_date_strings[0],
+        line_width=1.5,
+        line_dash="dot",
+        line_color="#ef4444",
+        annotation_text="Forecast Start",
+        annotation_position="top left",
+        annotation_font=dict(color="#ef4444", size=11),
     )
-    st.plotly_chart(fig, **CHART_KWARGS)
+    fig_forecast.update_layout(
+        title=f"Historical Actual Cash Flow & {forecast_horizon}-Period Future Forecast",
+        xaxis_title="Timeline",
+        yaxis_title=f"Cash Flow ({curr_sym})",
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    st.plotly_chart(fig_forecast, **CHART_KWARGS)
 
-    st.subheader("Model Performance Metrics")
-    metrics_df = pd.DataFrame(
+    # ----------------------------------------------------
+    # Step 4: Future Forecast Table & Projected Feature Inputs
+    # ----------------------------------------------------
+    st.subheader("Future Cash Flow Forecast Table")
+    forecast_table_df = pd.DataFrame({
+        "Period": future_date_strings,
+        "Predicted Cash Flow": [format_currency(p, curr_sym) for p in future_predictions],
+        "Change vs Last Historical": [format_currency(p - last_actual_cf, curr_sym) for p in future_predictions],
+    })
+    st.dataframe(forecast_table_df, **CHART_KWARGS)
+
+    with st.expander("🔍 View Projected Predictor Inputs (Estimated Future Features)", expanded=False):
+        st.caption("Future predictor values estimated via historical linear trend projection as inputs to Multiple Linear Regression:")
+        X_future_display = X_future.copy()
+        X_future_display.insert(0, "Period", future_date_strings)
+        st.dataframe(X_future_display.round(2), **CHART_KWARGS)
+
+    # ----------------------------------------------------
+    # Step 5: Separate Section: Model Evaluation — Historical Test Set
+    # ----------------------------------------------------
+    st.markdown("---")
+    st.subheader("📋 Model Evaluation — Historical Test Set")
+    st.caption(
+        "Out-of-sample statistical validation evaluating model accuracy on the held-out historical test split "
+        "(distinct from future predictions):"
+    )
+
+    y_train_mean = float(y_train.mean())
+    y_pred_baseline = np.full_like(y_test, y_train_mean)
+    baseline_metrics = {
+        "MAE": mean_absolute_error(y_test, y_pred_baseline),
+        "RMSE": np.sqrt(mean_squared_error(y_test, y_pred_baseline)),
+        "R2": r2_score(y_test, y_pred_baseline),
+    }
+
+    eval_comparison_df = pd.DataFrame(
         {
-            "Metric": ["Mean Absolute Error (MAE)", "Root Mean Squared Error (RMSE)", "R² Score"],
-            "Value": [format_currency(metrics["MAE"], curr_sym), format_currency(metrics["RMSE"], curr_sym), f"{metrics['R2']:.4f}"],
+            "Metric": ["MAE", "RMSE", "R²"],
+            "Linear Regression": [
+                format_currency(metrics["MAE"], curr_sym),
+                format_currency(metrics["RMSE"], curr_sym),
+                f"{metrics['R2']:.4f}",
+            ],
+            "Mean Baseline": [
+                format_currency(baseline_metrics["MAE"], curr_sym),
+                format_currency(baseline_metrics["RMSE"], curr_sym),
+                f"{baseline_metrics['R2']:.4f}",
+            ],
         }
     )
-    st.dataframe(metrics_df, **CHART_KWARGS)
+    st.dataframe(eval_comparison_df, **CHART_KWARGS)
+
+    # Historical test set comparison chart
+    test_dates = cleaned_df.loc[y_test.index, "Date"] if has_dates else [f"Test Obs {i+1}" for i in range(len(y_test))]
+    test_eval_df = pd.DataFrame({
+        "Test Date": test_dates,
+        "Actual Test Cash Flow": y_test.values,
+        "Linear Regression Predicted": y_pred,
+        "Mean Baseline (Train Mean)": y_pred_baseline,
+    })
+    fig_test = px.line(
+        test_eval_df,
+        x="Test Date",
+        y=["Actual Test Cash Flow", "Linear Regression Predicted", "Mean Baseline (Train Mean)"],
+        title="Historical Test Set: Actual vs Predicted Cash Flow",
+        markers=True,
+    )
+    fig_test.update_layout(xaxis_title="Historical Test Observation Date", yaxis_title=f"Cash Flow ({curr_sym})", hovermode="x unified")
+    st.plotly_chart(fig_test, **CHART_KWARGS)
 
 # ==========================================
 # Tab 2: Explainability (SHAP)
